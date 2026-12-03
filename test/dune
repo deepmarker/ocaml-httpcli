@@ -1,0 +1,29 @@
+(test
+ (name test_read_response)
+ (modules test_read_response)
+ (preprocess
+  (pps ppx_jane))
+ (libraries core async httpcli httpun))
+
+(test
+ (name test_gzip)
+ (modules test_gzip)
+ (preprocess
+  (pps ppx_jane))
+ (libraries core core_unix core_unix.filename_unix httpcli))
+
+(test
+ (name test_leak)
+ (modules test_leak)
+ (preprocess
+  (pps ppx_jane))
+ (libraries
+  core
+  core_unix.sys_unix
+  async
+  async-uri
+  httpcli
+  httpun
+  httpun-async
+  gluten
+  uri))

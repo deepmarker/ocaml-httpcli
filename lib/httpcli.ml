@@ -1,0 +1,215 @@
+open Core
+open Async
+open Httpun
+module Content_encoding = Content_encoding
+
+let src = Logs.Src.create "httpcli"
+
+module Log = (val Logs.src_log src : Logs.LOG)
+
+module Log_async = (val Logs_async.src_log src : Logs_async.LOG)
+
+let write_iovec stop w (iov : Bigstring.t Faraday.iovec) =
+  let rec loop lenToWrite =
+    let src_pos = iov.off + (iov.len - lenToWrite) in
+    Writer.write_direct w ~f:(fun buf ~pos ~len ->
+        let willWrite = Int.min len lenToWrite in
+        Bigstring.blit ~src:iov.buffer ~src_pos ~dst:buf ~dst_pos:pos
+          ~len:willWrite ;
+        (willWrite, willWrite) )
+    |> function
+    | None ->
+        assert false
+    | Some nbWritten ->
+        if nbWritten = lenToWrite then Deferred.unit
+        else
+          Writer.flushed_or_failed_unit w
+          >>= fun () ->
+          if Deferred.is_determined stop then Deferred.unit
+          else loop (lenToWrite - nbWritten)
+  in
+  loop iov.len
+
+let write_iovecs stop w iovecs =
+  let open Faraday in
+  Deferred.List.fold iovecs ~init:0 ~f:(fun a iovec ->
+      if Deferred.is_determined stop then (
+        Log.info (fun m -> m "flush_req: stop requested, stopping") ;
+        return a )
+      else write_iovec stop w iovec >>| fun () -> a + iovec.len )
+  >>| fun nbW -> nbW
+
+let flush_req stop conn w =
+  let rec loop () =
+    if Deferred.is_determined stop then Deferred.unit
+    else
+      match Client_connection.next_write_operation conn with
+      | exception Failure _ ->
+          (* Happens when Writer.close has been called, ignoring. *)
+          Deferred.unit
+      | `Write iovecs -> (
+          try_with (fun () -> write_iovecs stop w iovecs)
+          >>= function
+          | Error exn ->
+              Client_connection.report_exn conn exn ;
+              Deferred.unit
+          | Ok nb_written ->
+              Client_connection.report_write_result conn (`Ok nb_written) ;
+              loop () )
+      | `Yield ->
+          let iv = Ivar.create () in
+          Client_connection.yield_writer conn (Ivar.fill_exn iv) ;
+          Ivar.read iv >>= fun () -> loop ()
+      | `Close _ ->
+          Deferred.unit
+  in
+  loop ()
+
+let read_response conn r =
+  let handle_chunk buf ~pos ~len =
+    let consumed = ref 0 in
+    let rec loop pos len =
+      match Client_connection.next_read_operation conn with
+      | `Close ->
+          return (`Stop ())
+      | `Read ->
+          let nbRead = Client_connection.read conn buf ~off:pos ~len in
+          consumed := !consumed + nbRead ;
+          if nbRead = 0 then return (`Consumed (!consumed, `Need_unknown))
+          else if nbRead = len then
+            match Client_connection.next_read_operation conn with
+            | `Close ->
+                return (`Stop ())
+            | `Read | `Yield ->
+                return `Continue
+          else loop (pos + nbRead) (len - nbRead)
+      | `Yield ->
+          let iv = Ivar.create () in
+          Client_connection.yield_reader conn (Ivar.fill_exn iv) ;
+          Ivar.read iv >>= fun () -> loop pos len
+    in
+    loop pos len
+  in
+  Reader.read_one_chunk_at_a_time r ~handle_chunk
+  >>= function
+  | `Eof_with_unconsumed_data _ ->
+      assert false
+  | `Stopped () ->
+      Deferred.unit
+  | `Eof ->
+      let (_ : int) =
+        Client_connection.read_eof conn (Bigstring.of_string "") ~off:0 ~len:0
+      in
+      Deferred.unit
+
+let bbuf_of_body ?(outbuf = Bigstring.create 4096) ?(buf = Bigbuffer.create 512)
+    headers body =
+  let accept_encoding =
+    Content_encoding.(
+      resolve_accept_encoding_header all
+        (Headers.get headers "content-encoding") )
+  in
+  let module X = (val accept_encoding.m : Content_encoding.COMP) in
+  let module X = X.Decompression in
+  let ctx = X.create () in
+  let iv = Ivar.create () in
+  let outlen = Bigstring.length outbuf in
+  Bigbuffer.clear buf ;
+  let on_eof () = Ivar.fill_exn iv (Ok buf) in
+  let rec on_read inbuf ~off ~len =
+    let rec loop inpos inlen =
+      match X.decompress ctx ~inbuf ~inpos ~inlen ~outbuf ~outpos:0 ~outlen with
+      | exception exn ->
+          Body.Reader.close body ;
+          Ivar.fill_exn iv (Error exn)
+      | nbR, nbW ->
+          Bigbuffer.add_bigstring buf
+            (Bigstring.sub_shared outbuf ~pos:0 ~len:nbW) ;
+          if nbR < inlen || nbW > 0 then loop (inpos + nbR) (inlen - nbR)
+    in
+    loop off len ;
+    Body.Reader.schedule_read body ~on_eof ~on_read
+  in
+  Body.Reader.schedule_read body ~on_eof ~on_read ;
+  Ivar.read iv >>| fun res -> X.free ctx ; Result.ok_exn res
+
+let sexp_of_error : Client_connection.error -> Sexp.t = function
+  | `Malformed_response msg ->
+      [%sexp `Malformed_response (msg : string)]
+  | `Invalid_response_body_length response ->
+      [%sexp
+        `Invalid_response_body_length
+          (Format.asprintf "%a" Response.pp_hum response : string)]
+  | `Exn exn ->
+      [%sexp `Exn (exn : Exn.t)]
+
+let send_on_socket ?config sock request ~error_handler ~response_handler =
+  let fd = Socket.fd sock in
+  let r = Reader.create fd and w = Writer.create fd in
+  let conn = Client_connection.create ?config () in
+  let body =
+    Client_connection.request conn request ~error_handler ~response_handler
+  in
+  don't_wait_for (flush_req (Deferred.never ()) conn w) ;
+  don't_wait_for (read_response conn r) ;
+  body
+
+let error_handler iv err =
+  Ivar.fill_exn iv (Or_error.error_s (sexp_of_error err))
+
+let default_headers url =
+  [ ("Host", Uri.host_with_default ~default:"" url)
+  ; ("User-Agent", "ocaml-httpcli")
+  ; ("Accept", "*/*")
+  ; ("Accept-Encoding", Content_encoding.(acceptable_content_encodings all)) ]
+
+let update_headers (req : Request.t) hdrs =
+  let headers = Headers.add_list req.headers hdrs in
+  {req with headers}
+
+let writeBodyFixed bodyW body =
+  let digest = Digestif.MD5.digest_bigstring body in
+  Body.Writer.schedule_bigstring bodyW body ;
+  let iv = Ivar.create () in
+  Body.Writer.flush bodyW (fun _ -> Ivar.fill_exn iv digest) ;
+  Ivar.read iv
+
+type body = Fixed of Bigstring.t
+
+let fixed b = Fixed b
+
+let body_headers = function
+  | None ->
+      []
+  | Some (Fixed body) ->
+      [("Content-Length", string_of_int (Bigstring.length body))]
+
+let simple_call_string ?(stop = Deferred.never ()) ?config
+    ?(headers = Headers.empty) ?body ~meth url ({r; w; _} : Async_uri.t) =
+  let iv = Ivar.create () in
+  let response_handler response body =
+    Log.debug (fun m -> m "%a" Response.pp_hum response) ;
+    bbuf_of_body response.headers body
+    >>> fun bbuf ->
+    Log.debug (fun m -> m ">>> %s" (Bigbuffer.contents bbuf)) ;
+    Ivar.fill_exn iv (Or_error.return (response, bbuf))
+  in
+  let req = Request.create ~headers meth (Uri.path_and_query url) in
+  let req = update_headers req (default_headers url) in
+  let req = update_headers req (body_headers body) in
+  Log.debug (fun m -> m "%a" Request.pp_hum req) ;
+  let conn = Client_connection.create ?config () in
+  let bodyW =
+    Client_connection.request conn req ~error_handler:(error_handler iv)
+      ~response_handler
+  in
+  Monitor.detach_and_iter_errors (Writer.monitor w)
+    ~f:(Client_connection.report_exn conn) ;
+  ( match body with
+  | None ->
+      Body.Writer.close bodyW
+  | Some (Fixed body) ->
+      writeBodyFixed bodyW body >>> fun _digest -> Body.Writer.close bodyW ) ;
+  don't_wait_for (flush_req stop conn w) ;
+  don't_wait_for (read_response conn r) ;
+  Ivar.read iv >>= fun res -> return (Or_error.ok_exn res)
