@@ -92,8 +92,15 @@ let read_response conn r =
   in
   Reader.read_one_chunk_at_a_time r ~handle_chunk
   >>= function
-  | `Eof_with_unconsumed_data _ ->
-      assert false
+  | `Eof_with_unconsumed_data data ->
+      (* The peer closed in the middle of the headers or of a chunk: [read_eof]
+         reports it to the request's error handler. *)
+      let (_ : int) =
+        Client_connection.read_eof conn
+          (Bigstring.of_string data)
+          ~off:0 ~len:(String.length data)
+      in
+      Deferred.unit
   | `Stopped () ->
       Deferred.unit
   | `Eof ->
