@@ -153,6 +153,9 @@ let sexp_of_error : Client_connection.error -> Sexp.t = function
 let send_on_socket ?config sock request ~error_handler ~response_handler =
   let fd = Socket.fd sock in
   let r = Reader.create fd and w = Writer.create fd in
+  (* The caller closes [sock] only, and Async keeps a writer and its buffer
+     until the writer itself is closed. *)
+  upon (Fd.close_started fd) (fun () -> don't_wait_for (Writer.close w)) ;
   let conn = Client_connection.create ?config () in
   let body =
     Client_connection.request conn request ~error_handler ~response_handler

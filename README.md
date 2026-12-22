@@ -25,7 +25,8 @@ it, and close it when you are done: `Async_uri.with_connection` does, and so
 does `Fd.close` on a socket from `Tcp.connect_sock`. One reader per socket:
 do not start a second `read_response` on a connection that has one.
 
-`test/test_leak.ml` makes 3000 calls against a local keep-alive server and
+`test/test_leak.ml` makes 3000 calls each through `simple_call_string` and
+`send_on_socket` against a local keep-alive server and
 requires the live heap and the number of open file descriptors not to grow.
 
 ## Build

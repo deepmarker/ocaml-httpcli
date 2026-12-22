@@ -32,6 +32,26 @@ let one url =
   assert (Httpun.Status.is_successful resp.status) ;
   assert (Bigbuffer.length buf = String.length body)
 
+(* A client that owns its socket closes that socket, and nothing else. *)
+let one_on_socket where =
+  Tcp.connect_sock where
+  >>= fun sock ->
+  let iv = Ivar.create () in
+  let body_writer =
+    Httpcli.send_on_socket sock
+      (Httpun.Request.create
+         ~headers:(Httpun.Headers.of_list [("host", "localhost")])
+         `GET "/" )
+      ~error_handler:(fun err -> raise_s (Httpcli.sexp_of_error err))
+      ~response_handler:(fun resp body ->
+        Httpcli.bbuf_of_body resp.headers body >>> Ivar.fill_exn iv )
+  in
+  Httpun.Body.Writer.close body_writer ;
+  Ivar.read iv
+  >>= fun buf ->
+  assert (Bigbuffer.length buf = String.length body) ;
+  Fd.close (Socket.fd sock)
+
 let rec repeat n f =
   if n = 0 then Deferred.unit else f () >>= fun () -> repeat (n - 1) f
 
@@ -41,23 +61,26 @@ let main () =
     (Httpun_async.Server.create_connection_handler ~request_handler
        ~error_handler )
   >>= fun server ->
-  let url =
-    Uri.of_string
-      (sprintf "http://127.0.0.1:%d/" (Tcp.Server.listening_on server))
+  let port = Tcp.Server.listening_on server in
+  let url = Uri.of_string (sprintf "http://127.0.0.1:%d/" port) in
+  let where =
+    Tcp.Where_to_connect.of_host_and_port
+      (Host_and_port.create ~host:"127.0.0.1" ~port)
   in
-  repeat 500 (fun () -> one url)
+  let calls () = one url >>= fun () -> one_on_socket where in
+  repeat 500 calls
   >>= fun () ->
   (* let closes finish *)
   after (Time_float.Span.of_ms 200.)
   >>= fun () ->
   let w0 = live_words () and f0 = open_fds () in
   let n = 3000 in
-  repeat n (fun () -> one url)
+  repeat n calls
   >>= fun () ->
   after (Time_float.Span.of_ms 200.)
   >>= fun () ->
   let w1 = live_words () and f1 = open_fds () in
-  printf "live words %d -> %d, fds %d -> %d over %d calls\n" w0 w1 f0 f1 n ;
+  printf "live words %d -> %d, fds %d -> %d over %d calls\n" w0 w1 f0 f1 (2 * n) ;
   (* a leak of even 100 words a call is 300k words *)
   if w1 - w0 > 100_000 then failwith "live heap grows with the number of calls" ;
   if f1 - f0 > 2 then failwith "file descriptors grow with the number of calls" ;
