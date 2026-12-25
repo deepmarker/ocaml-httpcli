@@ -122,6 +122,24 @@ let empty_body () =
   [%test_result: string] (Or_error.ok_exn result) ~expect:"ok" ;
   [%test_result: string list] (values received "content-length") ~expect:["0"]
 
+let no_body () =
+  Deferred.List.iter ~how:`Sequential
+    [(`GET, []); (`POST, ["0"]); (`PUT, ["0"]); (`Other "PATCH", ["0"])]
+    ~f:(fun (meth, expect) ->
+      call [Send ok] (Httpcli.simple_call_string ~meth)
+      >>| fun (_, received) ->
+      [%test_result: string list]
+        ~message:(Httpun.Method.to_string meth)
+        (values received "content-length")
+        ~expect )
+
+let chunked_body () =
+  let headers = Httpun.Headers.of_list [("transfer-encoding", "chunked")] in
+  call [Send ok]
+    (Httpcli.simple_call_string ~headers ~meth:`POST ~body:(string_body "hello"))
+  >>| fun (_, received) ->
+  [%test_result: string list] (values received "content-length") ~expect:[]
+
 let host () =
   Deferred.List.iter ~how:`Sequential
     [ ("http://example.com/", "example.com")
@@ -267,6 +285,8 @@ let unsupported_transfer_codings () =
 let tests =
   [ ("a fixed body is sent whole", fixed_body)
   ; ("a fixed body can be empty", empty_body)
+  ; ("without a body, POST, PUT and PATCH say that its length is 0", no_body)
+  ; ("a chunked body has no Content-Length", chunked_body)
   ; ("Host has the port, unless it is the default", host)
   ; ("the caller's headers replace the default ones", caller_headers)
   ; ("the server is told that the connection is not reused", connection)
