@@ -7,6 +7,7 @@ open Async
 type step =
   | Read_body  (** as many bytes as [Content-Length] says *)
   | Send of string
+  | Wait of Time_ns.Span.t
   | Close
 
 type received =
@@ -54,6 +55,8 @@ let serve script =
     | Send reply ->
         Writer.write w reply ;
         Writer.flushed_or_failed_unit w
+    | Wait span ->
+        Clock_ns.after span
     | Close ->
         Writer.close w
   in
@@ -99,6 +102,15 @@ let call script f =
   | `Result result, [] ->
       ( Or_error.map result ~f:(fun (_, body) -> Bigbuffer.contents body)
       , received )
+
+let expect_error result ~substring =
+  match result with
+  | Ok body ->
+      failwithf "the call returned %S" body ()
+  | Error error ->
+      let error = Error.to_string_hum error in
+      if not (String.is_substring error ~substring) then
+        failwithf "the error is: %s" error ()
 
 let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
 
@@ -179,6 +191,32 @@ let cut_short () =
     (Httpcli.simple_call_string ~meth:`GET)
   >>| fun (result, _) -> assert (Result.is_error result)
 
+let stopped () =
+  let stop = Clock_ns.after (Time_ns.Span.of_int_ms 50) in
+  call [] (Httpcli.simple_call_string ~stop ~meth:`GET)
+  >>| fun (result, _) -> expect_error result ~substring:"stopped"
+
+(* The read that was waiting when [stop] came is the last one. *)
+let stopped_answer () =
+  let ms = Time_ns.Span.of_int_ms in
+  let piece = "5\r\nhello\r\n" in
+  let start = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ^ piece in
+  let get url (conn : Async_uri.t) =
+    let stop = Clock_ns.after (ms 50) in
+    Monitor.try_with_or_error (fun () ->
+        Httpcli.simple_call_string ~stop ~meth:`GET url conn )
+    >>= fun result ->
+    Clock_ns.after (ms 300)
+    >>| fun () ->
+    [%test_result: int]
+      (Int63.to_int_exn (Reader.bytes_read conn.r))
+      ~expect:(String.length (start ^ piece)) ;
+    Or_error.ok_exn result
+  in
+  call [Send start; Wait (ms 100); Send piece; Wait (ms 100); Send piece] get
+  >>| fun (result, _) ->
+  expect_error result ~substring:"simple_call_string: stopped"
+
 let gzip s =
   let buf = Bigbuffer.create 64 in
   Httpcli.Content_encoding.(compress gzip)
@@ -202,15 +240,6 @@ let gzip_body () =
   get_encoded "gzip" (gzip "hello")
   >>| fun result ->
   [%test_result: string] (Or_error.ok_exn result) ~expect:"hello"
-
-let expect_error result ~substring =
-  match result with
-  | Ok body ->
-      failwithf "the call returned %S" body ()
-  | Error error ->
-      let error = Error.to_string_hum error in
-      if not (String.is_substring error ~substring) then
-        failwithf "the error is: %s" error ()
 
 let not_gzip () =
   get_encoded "gzip" "plain text, whatever the header says"
@@ -292,6 +321,8 @@ let tests =
   ; ("the server is told that the connection is not reused", connection)
   ; ("a reply that is not HTTP is an error", not_http)
   ; ("a body cut short is an error", cut_short)
+  ; ("stop ends a call that has no answer", stopped)
+  ; ("stop ends the reading of an answer", stopped_answer)
   ; ("a gzip body is decoded", gzip_body)
   ; ("a body that is not the gzip it says is an error", not_gzip)
   ; ("gzip data cut short is an error", gzip_cut_short)

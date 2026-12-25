@@ -263,4 +263,8 @@ let simple_call_string ?(stop = Deferred.never ()) ?config
   Body.Writer.close bodyW ;
   don't_wait_for (flush_req stop conn w) ;
   don't_wait_for (read_response conn r) ;
-  Ivar.read iv >>= fun res -> return (Or_error.ok_exn res)
+  choose
+    [ choice (Ivar.read iv) Or_error.ok_exn
+    ; choice stop (fun _ ->
+          Client_connection.shutdown conn ;
+          failwith "Httpcli.simple_call_string: stopped" ) ]
