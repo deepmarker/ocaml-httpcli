@@ -57,4 +57,7 @@ val simple_call_string :
 (** One request and its response, whole. [headers] come instead of the
     [default_headers] and [body_headers] of the same name. The connection cannot
     be used for another call, and the request says so to the server. [stop] ends
-    the call with an error. *)
+    the call with an error.
+
+    When the server answers before it has the whole [body], the rest is still
+    sent if the status is 2xx, for 30 s at most, and dropped otherwise. *)
