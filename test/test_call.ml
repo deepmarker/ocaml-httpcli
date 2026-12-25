@@ -146,6 +146,11 @@ let caller_headers () =
   [%test_result: string list] (values received "host") ~expect:["example.com"] ;
   [%test_result: string list] (values received "user-agent") ~expect:["test"]
 
+let connection () =
+  call [Send ok] (Httpcli.simple_call_string ~meth:`GET)
+  >>| fun (_, received) ->
+  [%test_result: string list] (values received "connection") ~expect:["close"]
+
 let not_http () =
   call [Send "<html>hello</html>"] (Httpcli.simple_call_string ~meth:`GET)
   >>| fun (result, _) -> assert (Result.is_error result)
@@ -264,6 +269,7 @@ let tests =
   ; ("a fixed body can be empty", empty_body)
   ; ("Host has the port, unless it is the default", host)
   ; ("the caller's headers replace the default ones", caller_headers)
+  ; ("the server is told that the connection is not reused", connection)
   ; ("a reply that is not HTTP is an error", not_http)
   ; ("a body cut short is an error", cut_short)
   ; ("a gzip body is decoded", gzip_body)
