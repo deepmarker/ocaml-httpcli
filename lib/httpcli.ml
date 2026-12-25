@@ -114,12 +114,11 @@ let read_response conn r =
 
 let bbuf_of_body ?(outbuf = Bigstring.create 4096) ?(buf = Bigbuffer.create 512)
     headers body =
-  let accept_encoding =
-    Content_encoding.(
-      resolve_accept_encoding_header all
-        (Headers.get headers "content-encoding") )
+  let coding =
+    Headers.get_multi headers "content-encoding"
+    |> Content_encoding.of_content_encoding
   in
-  let module X = (val accept_encoding.m : Content_encoding.COMP) in
+  let module X = (val coding.m : Content_encoding.COMP) in
   let module X = X.Decompression in
   let ctx = X.create () in
   let iv = Ivar.create () in
