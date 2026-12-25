@@ -72,17 +72,20 @@ let read_response conn r =
       match Client_connection.next_read_operation conn with
       | `Close ->
           return (`Stop ())
-      | `Read ->
+      | `Read -> (
           let nbRead = Client_connection.read conn buf ~off:pos ~len in
           consumed := !consumed + nbRead ;
-          if nbRead = 0 then return (`Consumed (!consumed, `Need_unknown))
-          else if nbRead = len then
+          if 0 < nbRead && nbRead < len then loop (pos + nbRead) (len - nbRead)
+          else
+            (* Also when nothing was consumed: a parser that has failed consumes
+               nothing more, and it is this call that reports the failure. *)
             match Client_connection.next_read_operation conn with
             | `Close ->
                 return (`Stop ())
+            | (`Read | `Yield) when nbRead = 0 ->
+                return (`Consumed (!consumed, `Need_unknown))
             | `Read | `Yield ->
-                return `Continue
-          else loop (pos + nbRead) (len - nbRead)
+                return `Continue )
       | `Yield ->
           let iv = Ivar.create () in
           Client_connection.yield_reader conn (Ivar.fill_exn iv) ;
