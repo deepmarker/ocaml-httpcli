@@ -30,7 +30,8 @@ val send_on_socket :
   -> Body.Writer.t
 (** [send_on_socket sock request ~error_handler ~response_handler] sends
     [request] on [sock] and returns its body writer, which the caller writes
-    and closes. The handlers are called as the response comes in. Closing
+    and closes. The handlers are called as the response comes in. A connection
+    that fails is an error for [error_handler], and nothing is raised. Closing
     [sock] ends the exchange. *)
 
 val sexp_of_error : Client_connection.error -> Sexp.t
