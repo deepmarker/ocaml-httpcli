@@ -101,6 +101,18 @@ let corrupt_data_raises () =
   | exception _ ->
       ()
 
+(* A context that is dropped waits for the GC, which must know its size. *)
+let dropped_contexts_are_freed () =
+  let module X =
+    (val Httpcli.Content_encoding.gzip.m : Httpcli.Content_encoding.COMP)
+  in
+  for _ = 1 to 5_000 do
+    ignore (Sys.opaque_identity (X.Compression.create 6) : X.Compression.t)
+  done ;
+  let kilobytes = (Core_unix.Resource_usage.get `Self).maxrss in
+  if Int64.(kilobytes > 200_000L) then
+    failwithf "5000 unused contexts took %Ld kB" kilobytes ()
+
 let negotiation () =
   let pick h =
     Httpcli.Content_encoding.Encoding.to_string
@@ -122,5 +134,6 @@ let () =
   every_member () ;
   trailing_bytes_ignored () ;
   corrupt_data_raises () ;
+  dropped_contexts_are_freed () ;
   negotiation () ;
   print_endline "gzip: ok"
