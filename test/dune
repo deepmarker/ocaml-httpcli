@@ -27,3 +27,10 @@
   httpun-async
   gluten
   uri))
+
+(test
+ (name test_call)
+ (modules test_call)
+ (preprocess
+  (pps ppx_jane))
+ (libraries core async async-uri httpcli httpun uri))

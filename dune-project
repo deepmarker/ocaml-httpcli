@@ -30,7 +30,6 @@
   logs-async
   async-uri
   httpun
-  digestif
   conf-zlib
   ppx_jane
   (httpun-async :with-test)

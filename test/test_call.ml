@@ -1,0 +1,139 @@
+open Core
+open Async
+
+(* Calls to a server that plays a script: what its reply becomes for the
+   caller, and what it received. *)
+
+type step =
+  | Read_body  (** as many bytes as [Content-Length] says *)
+  | Send of string
+
+type received =
+  { mutable fields: (string * string) list  (** names in lower case *)
+  ; mutable body: string }
+
+let read_fields r =
+  let rec loop fields =
+    Reader.read_line r
+    >>= function
+    | `Eof | `Ok "" ->
+        return (List.rev fields)
+    | `Ok line ->
+        let name, value = String.lsplit2_exn line ~on:':' in
+        loop ((String.lowercase name, String.strip value) :: fields)
+  in
+  Reader.read_line r >>= fun _request_line -> loop []
+
+let field received name =
+  List.Assoc.find received.fields name ~equal:String.equal
+
+let read_body r received =
+  let len =
+    Option.value_map
+      (field received "content-length")
+      ~default:0 ~f:Int.of_string
+  in
+  let buf = Bytes.create len in
+  Reader.really_read r buf
+  >>| function
+  | `Ok ->
+      Bytes.to_string buf
+  | `Eof n ->
+      Bytes.To_string.sub buf ~pos:0 ~len:n
+
+(* Leaves the connection open after the script. *)
+let serve script =
+  let received = {fields= []; body= ""} in
+  let play r w = function
+    | Read_body ->
+        read_body r received >>| fun body -> received.body <- body
+    | Send reply ->
+        Writer.write w reply ;
+        Writer.flushed_or_failed_unit w
+  in
+  Tcp.Server.create ~on_handler_error:`Ignore
+    Tcp.Where_to_listen.of_port_chosen_by_os (fun _ r w ->
+      read_fields r
+      >>= fun fields ->
+      received.fields <- fields ;
+      Deferred.List.iter script ~how:`Sequential ~f:(play r w)
+      >>= fun () -> Deferred.never () )
+  >>| fun server ->
+  let port = Tcp.Server.listening_on server in
+  (server, Uri.of_string (sprintf "http://127.0.0.1:%d/" port), received)
+
+let seconds = Time_ns.Span.of_int_sec
+
+(* The result of [f], once it is certain that nothing is raised besides it.
+   [Async_uri.with_connection] would log that instead of passing it on. *)
+let call script f =
+  serve script
+  >>= fun (server, url, received) ->
+  Async_uri.connect url
+  >>= fun conn ->
+  let raised = ref [] in
+  Clock_ns.with_timeout (seconds 2)
+    (Monitor.try_with_or_error
+       ~rest:(`Call (fun exn -> raised := exn :: !raised))
+       (fun () -> f url conn) )
+  >>= fun result ->
+  Scheduler.yield_until_no_jobs_remain ()
+  >>= fun () ->
+  Writer.close conn.w ~force_close:Deferred.unit
+  >>= fun () ->
+  Reader.close conn.r
+  >>= fun () ->
+  Tcp.Server.close ~close_existing_connections:true server
+  >>| fun () ->
+  match (result, !raised) with
+  | `Timeout, _ ->
+      failwith "the call did not return"
+  | _, exn :: _ ->
+      failwithf "raised besides the result: %s" (Exn.to_string exn) ()
+  | `Result result, [] ->
+      ( Or_error.map result ~f:(fun (_, body) -> Bigbuffer.contents body)
+      , received )
+
+let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+
+let string_body s = Httpcli.fixed (Bigstring.of_string s)
+
+let fixed_body () =
+  let sent = String.init 300_000 ~f:(fun i -> Char.of_int_exn (i mod 251)) in
+  call [Read_body; Send ok]
+    (Httpcli.simple_call_string ~meth:`POST ~body:(string_body sent))
+  >>| fun (result, received) ->
+  [%test_result: string] (Or_error.ok_exn result) ~expect:"ok" ;
+  [%test_result: string option]
+    (field received "content-length")
+    ~expect:(Some "300000") ;
+  assert (String.equal received.body sent)
+
+let empty_body () =
+  call [Read_body; Send ok]
+    (Httpcli.simple_call_string ~meth:`POST ~body:(string_body ""))
+  >>| fun (result, received) ->
+  [%test_result: string] (Or_error.ok_exn result) ~expect:"ok" ;
+  [%test_result: string option]
+    (field received "content-length")
+    ~expect:(Some "0")
+
+let tests =
+  [ ("a fixed body is sent whole", fixed_body)
+  ; ("a fixed body can be empty", empty_body) ]
+
+let run (name, test) =
+  Monitor.try_with ~extract_exn:true test
+  >>| function
+  | Ok () ->
+      printf "ok   %s\n" name ; true
+  | Error exn ->
+      printf "FAIL %s: %s\n" name (Exn.to_string exn) ;
+      false
+
+let () =
+  don't_wait_for
+    ( Deferred.List.map tests ~how:`Sequential ~f:run
+    >>= fun passed ->
+    Shutdown.exit (if List.for_all passed ~f:Fn.id then 0 else 1) ) ;
+  never_returns (Scheduler.go ())

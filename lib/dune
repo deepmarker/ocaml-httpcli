@@ -4,7 +4,7 @@
  (preprocess
   (pps ppx_jane))
  (wrapped true)
- (libraries digestif core async uri logs-async httpun async-uri)
+ (libraries core async uri logs-async httpun async-uri)
  (foreign_stubs
   (language c)
   (names gzip_stubs))

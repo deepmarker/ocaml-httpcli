@@ -177,13 +177,6 @@ let update_headers (req : Request.t) hdrs =
   let headers = Headers.add_list req.headers hdrs in
   {req with headers}
 
-let writeBodyFixed bodyW body =
-  let digest = Digestif.MD5.digest_bigstring body in
-  Body.Writer.schedule_bigstring bodyW body ;
-  let iv = Ivar.create () in
-  Body.Writer.flush bodyW (fun _ -> Ivar.fill_exn iv digest) ;
-  Ivar.read iv
-
 type body = Fixed of Bigstring.t
 
 let fixed b = Fixed b
@@ -215,11 +208,9 @@ let simple_call_string ?(stop = Deferred.never ()) ?config
   in
   Monitor.detach_and_iter_errors (Writer.monitor w)
     ~f:(Client_connection.report_exn conn) ;
-  ( match body with
-  | None ->
-      Body.Writer.close bodyW
-  | Some (Fixed body) ->
-      writeBodyFixed bodyW body >>> fun _digest -> Body.Writer.close bodyW ) ;
+  Option.iter body ~f:(fun (Fixed body) ->
+      Body.Writer.schedule_bigstring bodyW body ) ;
+  Body.Writer.close bodyW ;
   don't_wait_for (flush_req stop conn w) ;
   don't_wait_for (read_response conn r) ;
   Ivar.read iv >>= fun res -> return (Or_error.ok_exn res)
