@@ -221,6 +221,17 @@ let body_headers = function
   | Some (Fixed body) ->
       [("Content-Length", string_of_int (Bigstring.length body))]
 
+let add_content_length (req : Request.t) body =
+  match (body, req.meth) with
+  | _ when Headers.mem req.headers "transfer-encoding" ->
+      (* RFC 9112 section 6.2: never both. *)
+      req
+  | None, (`POST | `PUT | `Other "PATCH") ->
+      (* RFC 9110 section 8.6 *)
+      update_headers req [("Content-Length", "0")]
+  | _ ->
+      update_headers req (body_headers body)
+
 let simple_call_string ?(stop = Deferred.never ()) ?config
     ?(headers = Headers.empty) ?body ~meth url ({r; w; _} : Async_uri.t) =
   let iv = Ivar.create () in
@@ -236,7 +247,7 @@ let simple_call_string ?(stop = Deferred.never ()) ?config
   in
   let req = Request.create ~headers meth (Uri.path_and_query url) in
   let req = update_headers req (default_headers url) in
-  let req = update_headers req (body_headers body) in
+  let req = add_content_length req body in
   (* Nothing reuses the connection: RFC 9112 section 9.3. *)
   let req = update_headers req [("Connection", "close")] in
   Log.debug (fun m -> m "%a" Request.pp_hum req) ;
