@@ -112,12 +112,27 @@ let read_response conn r =
       in
       Deferred.unit
 
+(* httpun undoes "chunked" when it is alone. It gives any other body as it came,
+   the chunks of "gzip, chunked" included. Some servers repeat the field for a
+   body they have chunked once, the only number of times that RFC 9112 section
+   6.1 allows. *)
+let coding_of headers =
+  let transfer = Headers.get_multi headers "transfer-encoding" in
+  match
+    List.map transfer ~f:String.lowercase
+    |> List.dedup_and_sort ~compare:String.compare
+  with
+  | [] | [("" | "chunked" | "identity")] ->
+      Headers.get_multi headers "content-encoding"
+      |> Content_encoding.of_content_encoding
+  | _ ->
+      Content_encoding.fail_on_data
+        (sprintf "Transfer-Encoding %s is not supported"
+           (String.concat ~sep:", " transfer) )
+
 let bbuf_of_body ?(outbuf = Bigstring.create 4096) ?(buf = Bigbuffer.create 512)
     headers body =
-  let coding =
-    Headers.get_multi headers "content-encoding"
-    |> Content_encoding.of_content_encoding
-  in
+  let coding = coding_of headers in
   let module X = (val coding.m : Content_encoding.COMP) in
   let module X = X.Decompression in
   let ctx = X.create () in

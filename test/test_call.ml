@@ -202,6 +202,38 @@ let unsupported_without_a_body () =
   get_encoded "br" ""
   >>| fun result -> [%test_result: string] (Or_error.ok_exn result) ~expect:""
 
+let get_transferred codings body =
+  let fields =
+    String.concat (List.map codings ~f:(sprintf "Transfer-Encoding: %s\r\n"))
+  in
+  call
+    [Send (sprintf "HTTP/1.1 200 OK\r\n%s\r\n%s" fields body); Close]
+    (Httpcli.simple_call_string ~meth:`GET)
+  >>| fst
+
+let chunks = "5\r\nhello\r\n0\r\n\r\n"
+
+let transfer_codings () =
+  Deferred.List.iter ~how:`Sequential
+    [ (["chunked"], chunks)
+    ; (["Chunked"; "chunked"], chunks)
+    ; (["identity"], "hello") ]
+    ~f:(fun (codings, body) ->
+      get_transferred codings body
+      >>| fun result ->
+      [%test_result: string] (Or_error.ok_exn result) ~expect:"hello" )
+
+let unsupported_transfer_codings () =
+  Deferred.List.iter ~how:`Sequential
+    [ (["gzip"], gzip "hello")
+    ; (["gzip, chunked"], chunks)
+    ; (["gzip"; "chunked"], chunks)
+    ; (["chunked, chunked"], chunks)
+    ; (["chunked"; "identity"], chunks) ]
+    ~f:(fun (codings, body) ->
+      get_transferred codings body
+      >>| expect_error ~substring:(String.concat ~sep:", " codings) )
+
 let tests =
   [ ("a fixed body is sent whole", fixed_body)
   ; ("a fixed body can be empty", empty_body)
@@ -215,7 +247,10 @@ let tests =
   ; ("a body can say that it has no coding", no_coding)
   ; ("a coding that is not supported is an error", unsupported_codings)
   ; ( "a coding that is not supported can have an empty body"
-    , unsupported_without_a_body ) ]
+    , unsupported_without_a_body )
+  ; ("a chunked body is put together", transfer_codings)
+  ; ( "a transfer coding that is not supported is an error"
+    , unsupported_transfer_codings ) ]
 
 let run (name, test) =
   Monitor.try_with ~extract_exn:true test
