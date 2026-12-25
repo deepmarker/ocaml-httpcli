@@ -25,14 +25,17 @@ let read_fields r =
   in
   Reader.read_line r >>= fun _request_line -> loop []
 
-let field received name =
-  List.Assoc.find received.fields name ~equal:String.equal
+let values received name =
+  List.filter_map received.fields ~f:(fun (name', value) ->
+      Option.some_if (String.equal name name') value )
 
 let read_body r received =
   let len =
-    Option.value_map
-      (field received "content-length")
-      ~default:0 ~f:Int.of_string
+    match values received "content-length" with
+    | [len] ->
+        Int.of_string len
+    | _ ->
+        0
   in
   let buf = Bytes.create len in
   Reader.really_read r buf
@@ -107,9 +110,9 @@ let fixed_body () =
     (Httpcli.simple_call_string ~meth:`POST ~body:(string_body sent))
   >>| fun (result, received) ->
   [%test_result: string] (Or_error.ok_exn result) ~expect:"ok" ;
-  [%test_result: string option]
-    (field received "content-length")
-    ~expect:(Some "300000") ;
+  [%test_result: string list]
+    (values received "content-length")
+    ~expect:["300000"] ;
   assert (String.equal received.body sent)
 
 let empty_body () =
@@ -117,9 +120,31 @@ let empty_body () =
     (Httpcli.simple_call_string ~meth:`POST ~body:(string_body ""))
   >>| fun (result, received) ->
   [%test_result: string] (Or_error.ok_exn result) ~expect:"ok" ;
-  [%test_result: string option]
-    (field received "content-length")
-    ~expect:(Some "0")
+  [%test_result: string list] (values received "content-length") ~expect:["0"]
+
+let host () =
+  Deferred.List.iter ~how:`Sequential
+    [ ("http://example.com/", "example.com")
+    ; ("http://example.com:80/", "example.com")
+    ; ("http://example.com:8080/", "example.com:8080")
+    ; ("https://example.com:443/", "example.com")
+    ; ("https://example.com:80/", "example.com:80")
+    ; ("http://[::1]:8080/", "[::1]:8080") ]
+    ~f:(fun (url, host) ->
+      call [Send ok] (fun _ ->
+          Httpcli.simple_call_string ~meth:`GET (Uri.of_string url) )
+      >>| fun (_, received) ->
+      [%test_result: string list] ~message:url (values received "host")
+        ~expect:[host] )
+
+let caller_headers () =
+  let headers =
+    Httpun.Headers.of_list [("host", "example.com"); ("user-agent", "test")]
+  in
+  call [Send ok] (Httpcli.simple_call_string ~headers ~meth:`GET)
+  >>| fun (_, received) ->
+  [%test_result: string list] (values received "host") ~expect:["example.com"] ;
+  [%test_result: string list] (values received "user-agent") ~expect:["test"]
 
 let not_http () =
   call [Send "<html>hello</html>"] (Httpcli.simple_call_string ~meth:`GET)
@@ -237,6 +262,8 @@ let unsupported_transfer_codings () =
 let tests =
   [ ("a fixed body is sent whole", fixed_body)
   ; ("a fixed body can be empty", empty_body)
+  ; ("Host has the port, unless it is the default", host)
+  ; ("the caller's headers replace the default ones", caller_headers)
   ; ("a reply that is not HTTP is an error", not_http)
   ; ("a body cut short is an error", cut_short)
   ; ("a gzip body is decoded", gzip_body)

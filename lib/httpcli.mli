@@ -51,3 +51,5 @@ val simple_call_string :
   -> Uri.t
   -> Async_uri.t
   -> (Response.t * Bigbuffer.t) Deferred.t
+(** One request and its response, whole. [headers] come instead of the
+    [default_headers] and [body_headers] of the same name. *)

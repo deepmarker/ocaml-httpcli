@@ -189,14 +189,26 @@ let send_on_socket ?config sock request ~error_handler ~response_handler =
 let error_handler iv err =
   Ivar.fill_if_empty iv (Or_error.error_s (sexp_of_error err))
 
+let host_header url =
+  let host = Uri.host_with_default ~default:"" url in
+  let host = if String.mem host ':' then "[" ^ host ^ "]" else host in
+  match (Uri.scheme url, Uri.port url) with
+  | _, None | Some "http", Some 80 | Some "https", Some 443 ->
+      host
+  | _, Some port ->
+      sprintf "%s:%d" host port
+
 let default_headers url =
-  [ ("Host", Uri.host_with_default ~default:"" url)
+  [ ("Host", host_header url)
   ; ("User-Agent", "ocaml-httpcli")
   ; ("Accept", "*/*")
   ; ("Accept-Encoding", Content_encoding.(acceptable_content_encodings all)) ]
 
 let update_headers (req : Request.t) hdrs =
-  let headers = Headers.add_list req.headers hdrs in
+  let headers =
+    List.fold hdrs ~init:req.headers ~f:(fun headers (name, value) ->
+        Headers.add_unless_exists headers name value )
+  in
   {req with headers}
 
 type body = Fixed of Bigstring.t
