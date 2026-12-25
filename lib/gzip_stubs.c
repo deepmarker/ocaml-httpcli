@@ -21,7 +21,7 @@ typedef struct {
   z_stream zs;
   int deflating;
   int live;  /* zlib state allocated */
-  int done;  /* inflate reached the end of the gzip member */
+  enum { IN_MEMBER, AFTER_MEMBER, DONE } at;  /* place of inflate in its input */
 } gz_t;
 
 #define Gz_val(v) (*((gz_t **)Data_custom_val(v)))
@@ -121,17 +121,25 @@ CAMLprim value httpcli_gzip_inflate(value ctx, value inbuf, value inpos,
   gz_t *g = gz_get(ctx);
   uInt avail_in = (uInt)Long_val(inlen), avail_out = (uInt)Long_val(outlen);
   int rc;
-  if (g->done) return pair(avail_in, 0); /* ignore anything after the member */
+  if (g->at == AFTER_MEMBER && avail_in > 0) {
+    /* RFC 1952 section 2.2: members follow one another. Anything else after a
+       member, typically zero padding, is ignored. */
+    if (((Bytef *)Caml_ba_data_val(inbuf))[Long_val(inpos)] != 0x1f)
+      g->at = DONE;
+    else if (inflateReset(&g->zs) != Z_OK)
+      caml_failwith("gzip: zlib reset failed");
+    else
+      g->at = IN_MEMBER;
+  }
+  if (g->at != IN_MEMBER) return pair(avail_in, 0);
   g->zs.next_in = (Bytef *)Caml_ba_data_val(inbuf) + Long_val(inpos);
   g->zs.avail_in = avail_in;
   g->zs.next_out = (Bytef *)Caml_ba_data_val(outbuf) + Long_val(outpos);
   g->zs.avail_out = avail_out;
   rc = inflate(&g->zs, Z_NO_FLUSH);
-  if (rc == Z_STREAM_END) {
-    g->done = 1;
-    return pair(avail_in, avail_out - g->zs.avail_out);
-  }
-  if (rc != Z_OK && rc != Z_BUF_ERROR)
+  if (rc == Z_STREAM_END)
+    g->at = AFTER_MEMBER;
+  else if (rc != Z_OK && rc != Z_BUF_ERROR)
     caml_failwith(g->zs.msg ? g->zs.msg : "gzip: corrupt data");
   return pair(avail_in - g->zs.avail_in, avail_out - g->zs.avail_out);
 }

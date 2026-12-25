@@ -79,6 +79,15 @@ let reads_what_gzip_writes () =
   assert (String.equal msg back) ;
   ignore (Stdlib.Sys.command (sprintf "rm -rf %s" (Filename.quote dir)) : int)
 
+let every_member () =
+  let first = payload 5_000 and second = payload 70_000 in
+  let gz = compress first ^ compress "" ^ compress second in
+  assert (String.equal (first ^ second) (decompress gz)) ;
+  assert (String.equal (first ^ second) (decompress ~chunk:1 gz)) ;
+  assert (String.equal (first ^ second) (decompress ~outbuf_len:3 gz)) ;
+  assert (
+    String.equal (first ^ second) (decompress (gz ^ String.make 50 '\000')) )
+
 let trailing_bytes_ignored () =
   let msg = payload 1000 in
   assert (String.equal msg (decompress (compress msg ^ String.make 50 '\000')))
@@ -110,6 +119,7 @@ let () =
   tiny_buffers () ;
   compresses () ;
   reads_what_gzip_writes () ;
+  every_member () ;
   trailing_bytes_ignored () ;
   corrupt_data_raises () ;
   negotiation () ;
