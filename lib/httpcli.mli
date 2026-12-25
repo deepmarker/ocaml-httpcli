@@ -39,6 +39,8 @@ val bbuf_of_body :
   -> Headers.t
   -> Body.Reader.t
   -> Bigbuffer.t Deferred.t
+(** The whole body, decoded as its header fields say. Raises if it has a coding
+    that is not supported, or if the coded data is wrong or ends early. *)
 
 val simple_call_string :
      ?stop:_ Deferred.t

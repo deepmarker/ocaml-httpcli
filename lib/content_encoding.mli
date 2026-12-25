@@ -71,6 +71,9 @@ val of_content_encoding : string list -> t
 (** The coding to undo for a message with these [Content-Encoding] header
     fields. Decompressing raises if it is not supported. *)
 
+val fail_on_data : string -> t
+(** No coding, but decompressing raises [Failure] with this message. *)
+
 (* *)
 val resolve_accept_encoding_header : t list -> string option -> t
 
