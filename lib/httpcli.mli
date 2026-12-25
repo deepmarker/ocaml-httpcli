@@ -15,6 +15,9 @@ val body_headers : body option -> (string * string) list
 
 val flush_req :
   _ Deferred.t -> Client_connection.t -> Writer.t -> unit Deferred.t
+(** Writes what the connection has to send, until it has sent all, the deferred
+    is determined, or the writer is closed or has failed. The error of a failed
+    write is in the monitor of the writer, and not given to the connection. *)
 
 val read_response : Client_connection.t -> Reader.t -> unit Deferred.t
 
