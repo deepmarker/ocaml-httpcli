@@ -52,4 +52,5 @@ val simple_call_string :
   -> Async_uri.t
   -> (Response.t * Bigbuffer.t) Deferred.t
 (** One request and its response, whole. [headers] come instead of the
-    [default_headers] and [body_headers] of the same name. *)
+    [default_headers] and [body_headers] of the same name. The connection cannot
+    be used for another call, and the request says so to the server. *)

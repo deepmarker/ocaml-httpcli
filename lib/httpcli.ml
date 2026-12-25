@@ -237,6 +237,8 @@ let simple_call_string ?(stop = Deferred.never ()) ?config
   let req = Request.create ~headers meth (Uri.path_and_query url) in
   let req = update_headers req (default_headers url) in
   let req = update_headers req (body_headers body) in
+  (* Nothing reuses the connection: RFC 9112 section 9.3. *)
+  let req = update_headers req [("Connection", "close")] in
   Log.debug (fun m -> m "%a" Request.pp_hum req) ;
   let conn = Client_connection.create ?config () in
   let bodyW =
