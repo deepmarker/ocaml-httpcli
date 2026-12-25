@@ -168,6 +168,18 @@ let not_gzip () =
   get_encoded "gzip" "plain text, whatever the header says"
   >>| expect_error ~substring:"incorrect header check"
 
+let gzip_cut_short () =
+  let whole = gzip "hello" in
+  let cut = String.prefix whole in
+  Deferred.List.iter ~how:`Sequential
+    [cut 1; cut (String.length whole - 1); whole ^ cut 1]
+    ~f:(fun body ->
+      get_encoded "gzip" body >>| expect_error ~substring:"ends early" )
+
+let empty_gzip_body () =
+  get_encoded "gzip" ""
+  >>| fun result -> [%test_result: string] (Or_error.ok_exn result) ~expect:""
+
 let names_of_gzip () =
   Deferred.List.iter ["GZIP"; "x-gzip"; "identity, gzip"] ~how:`Sequential
     ~f:(fun coding ->
@@ -197,6 +209,8 @@ let tests =
   ; ("a body cut short is an error", cut_short)
   ; ("a gzip body is decoded", gzip_body)
   ; ("a body that is not the gzip it says is an error", not_gzip)
+  ; ("gzip data cut short is an error", gzip_cut_short)
+  ; ("a gzip body can be empty", empty_gzip_body)
   ; ("gzip has several names", names_of_gzip)
   ; ("a body can say that it has no coding", no_coding)
   ; ("a coding that is not supported is an error", unsupported_codings)

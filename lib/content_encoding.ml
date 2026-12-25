@@ -39,6 +39,8 @@ module type COMP = sig
       -> outlen:int
       -> int * int
 
+    val finished : t -> bool
+
     val free : t -> unit
   end
 end
@@ -160,6 +162,8 @@ module Identity = struct
       Bigstringaf.blit inbuf ~src_off:inpos outbuf ~dst_off:outpos ~len:willBlit ;
       (willBlit, willBlit)
 
+    let finished _ = true
+
     let free _ = ()
   end
 end
@@ -188,6 +192,8 @@ module Gzip = struct
     t -> Bigstring.t -> int -> int -> Bigstring.t -> int -> int -> int * int
     = "httpcli_gzip_inflate_bytecode" "httpcli_gzip_inflate"
 
+  external inflate_finished : t -> bool = "httpcli_gzip_inflate_finished"
+
   module Compression = struct
     type nonrec t = t
 
@@ -213,6 +219,8 @@ module Gzip = struct
 
     let decompress t ~inbuf ~inpos ~inlen ~outbuf ~outpos ~outlen =
       inflate t inbuf inpos inlen outbuf outpos outlen
+
+    let finished = inflate_finished
 
     let free = free
   end
