@@ -190,6 +190,8 @@ let send_on_socket ?config sock request ~error_handler ~response_handler =
   let body =
     Client_connection.request conn request ~error_handler ~response_handler
   in
+  Monitor.detach_and_iter_errors (Writer.monitor w)
+    ~f:(Client_connection.report_exn conn) ;
   don't_wait_for (flush_req (Deferred.never ()) conn w) ;
   don't_wait_for (read_response conn r) ;
   body

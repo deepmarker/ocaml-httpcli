@@ -170,6 +170,31 @@ let upload_reset_after_the_answer () =
   >>| fun (result, _) ->
   [%test_result: string] (Or_error.ok_exn result) ~expect:"ok"
 
+(* The response is not read, so that only a write can fail. *)
+let write_error_on_socket () =
+  let headers = Httpun.Headers.of_list [("content-length", "16000000")] in
+  let pause = Wait (Time_ns.Span.of_int_ms 50) in
+  let send _url (conn : Async_uri.t) =
+    let handled = Ivar.create () in
+    let body =
+      Httpcli.send_on_socket conn.s (Httpun.Request.create ~headers `POST "/")
+        ~error_handler:(Ivar.fill_if_empty handled)
+        ~response_handler:(fun _ _ -> () )
+    in
+    Httpun.Body.Writer.schedule_bigstring body (Bigstring.create 16_000_000) ;
+    Httpun.Body.Writer.close body ;
+    Ivar.read handled
+    >>| fun error -> Error.raise_s (Httpcli.sexp_of_error error)
+  in
+  call
+    [ Send "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhal"
+    ; pause
+    ; Send "f"
+    ; pause
+    ; Reset ]
+    send
+  >>| fun (result, _) -> expect_error result ~substring:"Unix.Unix_error"
+
 (* An upload that [flush_req] sends alone: without [simple_call_string], which
    watches the monitor of the writer, nor anyone to read the answer. *)
 let flush_alone script ~meanwhile =
@@ -397,6 +422,7 @@ let tests =
   ; ("a body accepted before its end is sent whole", upload_accepted_early)
   ; ( "an answer stands if the body cannot be sent"
     , upload_reset_after_the_answer )
+  ; ("send_on_socket: a write error goes to the handler", write_error_on_socket)
   ; ("flush_req ends when a write has failed", write_error)
   ; ("flush_req ends when the writer is closed", writer_closed)
   ; ("without a body, POST, PUT and PATCH say that its length is 0", no_body)
