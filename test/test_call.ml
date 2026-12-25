@@ -50,6 +50,7 @@ let read_body r received =
 (* Leaves the connection open after the script. *)
 let serve script =
   let received = {fields= []; body= ""} in
+  let played = Ivar.create () in
   let play r w = function
     | Read_body ->
         read_body r received >>| fun body -> received.body <- body
@@ -73,31 +74,35 @@ let serve script =
       >>= fun fields ->
       received.fields <- fields ;
       Deferred.List.iter script ~how:`Sequential ~f:(play r w)
-      >>= fun () -> Deferred.never () )
+      >>= fun () -> Ivar.fill_exn played () ; Deferred.never () )
   >>| fun server ->
   let port = Tcp.Server.listening_on server in
-  (server, Uri.of_string (sprintf "http://127.0.0.1:%d/" port), received)
+  let url = Uri.of_string (sprintf "http://127.0.0.1:%d/" port) in
+  (server, url, received, Ivar.read played)
 
 let seconds = Time_ns.Span.of_int_sec
 
-(* The result of [f], once it is certain that nothing is raised besides it.
-   [Async_uri.with_connection] would log that instead of passing it on. *)
+(* The result of [f], once its connection is closed and it is certain that
+   nothing is raised besides it. [Async_uri.with_connection] would log that
+   instead of passing it on. *)
 let call script f =
   serve script
-  >>= fun (server, url, received) ->
+  >>= fun (server, url, received, played) ->
   Async_uri.connect url
   >>= fun conn ->
   let raised = ref [] in
-  Clock_ns.with_timeout (seconds 2)
-    (Monitor.try_with_or_error
-       ~rest:(`Call (fun exn -> raised := exn :: !raised))
-       (fun () -> f url conn) )
+  let result =
+    Monitor.try_with_or_error
+      ~rest:(`Call (fun exn -> raised := exn :: !raised))
+      (fun () -> f url conn)
+    >>= fun result ->
+    (* Gives what is left to send 5 s. *)
+    Writer.close conn.w
+    >>= fun () -> Reader.close conn.r >>= fun () -> played >>| fun () -> result
+  in
+  Clock_ns.with_timeout (seconds 2) result
   >>= fun result ->
   Scheduler.yield_until_no_jobs_remain ()
-  >>= fun () ->
-  Writer.close conn.w ~force_close:Deferred.unit
-  >>= fun () ->
-  Reader.close conn.r
   >>= fun () ->
   Tcp.Server.close ~close_existing_connections:true server
   >>| fun () ->
@@ -140,6 +145,30 @@ let empty_body () =
   >>| fun (result, received) ->
   [%test_result: string] (Or_error.ok_exn result) ~expect:"ok" ;
   [%test_result: string list] (values received "content-length") ~expect:["0"]
+
+let large = Httpcli.fixed (Bigstring.create 16_000_000)
+
+let refused_upload () =
+  call
+    [Send "HTTP/1.1 413 Content Too Large\r\nContent-Length: 7\r\n\r\ntoo big"]
+    (Httpcli.simple_call_string ~meth:`POST ~body:large)
+  >>| fun (result, _) ->
+  [%test_result: string] (Or_error.ok_exn result) ~expect:"too big"
+
+let upload_accepted_early () =
+  call
+    [Send ok; Wait (Time_ns.Span.of_int_ms 50); Read_body]
+    (Httpcli.simple_call_string ~meth:`POST ~body:large)
+  >>| fun (result, received) ->
+  [%test_result: string] (Or_error.ok_exn result) ~expect:"ok" ;
+  [%test_result: int] (String.length received.body) ~expect:16_000_000
+
+let upload_reset_after_the_answer () =
+  call
+    [Send ok; Wait (Time_ns.Span.of_int_ms 50); Reset]
+    (Httpcli.simple_call_string ~meth:`POST ~body:large)
+  >>| fun (result, _) ->
+  [%test_result: string] (Or_error.ok_exn result) ~expect:"ok"
 
 (* An upload that [flush_req] sends alone: without [simple_call_string], which
    watches the monitor of the writer, nor anyone to read the answer. *)
@@ -239,6 +268,11 @@ let cut_short () =
 let stopped () =
   let stop = Clock_ns.after (Time_ns.Span.of_int_ms 50) in
   call [] (Httpcli.simple_call_string ~stop ~meth:`GET)
+  >>| fun (result, _) -> expect_error result ~substring:"stopped"
+
+let stopped_upload () =
+  let stop = Clock_ns.after (Time_ns.Span.of_int_ms 50) in
+  call [] (Httpcli.simple_call_string ~stop ~meth:`POST ~body:large)
   >>| fun (result, _) -> expect_error result ~substring:"stopped"
 
 (* The read that was waiting when [stop] came is the last one. *)
@@ -359,6 +393,10 @@ let unsupported_transfer_codings () =
 let tests =
   [ ("a fixed body is sent whole", fixed_body)
   ; ("a fixed body can be empty", empty_body)
+  ; ("the rest of a refused body is dropped", refused_upload)
+  ; ("a body accepted before its end is sent whole", upload_accepted_early)
+  ; ( "an answer stands if the body cannot be sent"
+    , upload_reset_after_the_answer )
   ; ("flush_req ends when a write has failed", write_error)
   ; ("flush_req ends when the writer is closed", writer_closed)
   ; ("without a body, POST, PUT and PATCH say that its length is 0", no_body)
@@ -369,6 +407,7 @@ let tests =
   ; ("a reply that is not HTTP is an error", not_http)
   ; ("a body cut short is an error", cut_short)
   ; ("stop ends a call that has no answer", stopped)
+  ; ("stop drops the rest of a body", stopped_upload)
   ; ("stop ends the reading of an answer", stopped_answer)
   ; ("a gzip body is decoded", gzip_body)
   ; ("a body that is not the gzip it says is an error", not_gzip)

@@ -240,6 +240,25 @@ let add_content_length (req : Request.t) body =
   | _ ->
       update_headers req (body_headers body)
 
+(* What is left to send would hold up whoever closes [w], if the server has
+   stopped reading. [flush_req] ends with [w]. *)
+let drop_unsent w ~sent =
+  if not (Deferred.is_determined sent && Writer.bytes_to_write w = 0) then
+    don't_wait_for (Writer.close w ~force_close:Deferred.unit)
+
+(* The answer can come before the end of the body. A server that took the
+   request may still be reading the rest, and gets the 30 s that
+   [Tcp.with_connection] gives a writer to finish. One that refused it has no use
+   for the rest (RFC 9112 section 9.5). *)
+let end_request w ~sent = function
+  | Ok ((response : Response.t), _) when Status.is_successful response.status ->
+      Clock_ns.with_timeout
+        (Time_ns.Span.of_int_sec 30)
+        (sent >>= fun () -> Writer.flushed_or_failed_unit w)
+      >>| fun _ -> drop_unsent w ~sent
+  | Ok _ | Error _ ->
+      drop_unsent w ~sent ; Deferred.unit
+
 let simple_call_string ?(stop = Deferred.never ()) ?config
     ?(headers = Headers.empty) ?body ~meth url ({r; w; _} : Async_uri.t) =
   let iv = Ivar.create () in
@@ -268,11 +287,19 @@ let simple_call_string ?(stop = Deferred.never ()) ?config
     ~f:(Client_connection.report_exn conn) ;
   Option.iter body ~f:(fun (Fixed body) ->
       Body.Writer.schedule_bigstring bodyW body ) ;
+  let given_to_w = Ivar.create () in
+  Body.Writer.flush bodyW (fun _ -> Ivar.fill_if_empty given_to_w ()) ;
   Body.Writer.close bodyW ;
-  don't_wait_for (flush_req stop conn w) ;
+  (* Also when the connection fails, which [Body.Writer.flush] does not tell. *)
+  upon (flush_req stop conn w) (Ivar.fill_if_empty given_to_w) ;
   don't_wait_for (read_response conn r) ;
+  let sent = Ivar.read given_to_w in
+  let ended =
+    Ivar.read iv >>= fun res -> end_request w ~sent res >>| fun () -> res
+  in
   choose
-    [ choice (Ivar.read iv) Or_error.ok_exn
+    [ choice ended Or_error.ok_exn
     ; choice stop (fun _ ->
+          drop_unsent w ~sent ;
           Client_connection.shutdown conn ;
           failwith "Httpcli.simple_call_string: stopped" ) ]
