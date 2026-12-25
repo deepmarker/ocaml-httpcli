@@ -8,6 +8,7 @@ type step =
   | Read_body  (** as many bytes as [Content-Length] says *)
   | Send of string
   | Wait of Time_ns.Span.t
+  | Reset
   | Close
 
 type received =
@@ -57,6 +58,12 @@ let serve script =
         Writer.flushed_or_failed_unit w
     | Wait span ->
         Clock_ns.after span
+    | Reset ->
+        let fd = Writer.fd w in
+        Socket.setopt
+          (Socket.of_fd fd Socket.Type.tcp)
+          Socket.Opt.linger (Some 0) ;
+        Fd.close fd
     | Close ->
         Writer.close w
   in
@@ -133,6 +140,44 @@ let empty_body () =
   >>| fun (result, received) ->
   [%test_result: string] (Or_error.ok_exn result) ~expect:"ok" ;
   [%test_result: string list] (values received "content-length") ~expect:["0"]
+
+(* An upload that [flush_req] sends alone: without [simple_call_string], which
+   watches the monitor of the writer, nor anyone to read the answer. *)
+let flush_alone script ~meanwhile =
+  let headers = Httpun.Headers.of_list [("content-length", "16000000")] in
+  let send _url (conn : Async_uri.t) =
+    Monitor.detach_and_iter_errors (Writer.monitor conn.w) ~f:ignore ;
+    let errors = ref [] in
+    let client = Httpun.Client_connection.create () in
+    let body =
+      Httpun.Client_connection.request client
+        (Httpun.Request.create ~headers `POST "/")
+        ~error_handler:(fun error ->
+          errors := Httpcli.sexp_of_error error :: !errors )
+        ~response_handler:(fun _ _ -> ())
+    in
+    Httpun.Body.Writer.schedule_bigstring body (Bigstring.create 16_000_000) ;
+    Httpun.Body.Writer.close body ;
+    don't_wait_for (meanwhile conn) ;
+    Httpcli.flush_req (Deferred.never ()) client conn.w
+    >>| fun () ->
+    failwithf "flush_req ended, errors: %s"
+      (Sexp.to_string [%sexp (!errors : Sexp.t list)])
+      ()
+  in
+  call script send
+  >>| fun (result, _) ->
+  expect_error result ~substring:"flush_req ended, errors: ()"
+
+let write_error () =
+  flush_alone
+    [Wait (Time_ns.Span.of_int_ms 50); Reset]
+    ~meanwhile:(fun _ -> return ())
+
+let writer_closed () =
+  flush_alone [] ~meanwhile:(fun conn ->
+      Clock_ns.after (Time_ns.Span.of_int_ms 50)
+      >>= fun () -> Writer.close conn.w ~force_close:(return ()) )
 
 let no_body () =
   Deferred.List.iter ~how:`Sequential
@@ -314,6 +359,8 @@ let unsupported_transfer_codings () =
 let tests =
   [ ("a fixed body is sent whole", fixed_body)
   ; ("a fixed body can be empty", empty_body)
+  ; ("flush_req ends when a write has failed", write_error)
+  ; ("flush_req ends when the writer is closed", writer_closed)
   ; ("without a body, POST, PUT and PATCH say that its length is 0", no_body)
   ; ("a chunked body has no Content-Length", chunked_body)
   ; ("Host has the port, unless it is the default", host)

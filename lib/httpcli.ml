@@ -9,35 +9,43 @@ module Log = (val Logs.src_log src : Logs.LOG)
 
 module Log_async = (val Logs_async.src_log src : Logs_async.LOG)
 
+(* [`Closed] when [w] takes no more: it was closed, or a write has failed. *)
 let write_iovec stop w (iov : Bigstring.t Faraday.iovec) =
-  let rec loop lenToWrite =
-    let src_pos = iov.off + (iov.len - lenToWrite) in
-    Writer.write_direct w ~f:(fun buf ~pos ~len ->
-        let willWrite = Int.min len lenToWrite in
-        Bigstring.blit ~src:iov.buffer ~src_pos ~dst:buf ~dst_pos:pos
-          ~len:willWrite ;
-        (willWrite, willWrite) )
-    |> function
+  let write len =
+    let src_pos = iov.off + (iov.len - len) in
+    if Writer.is_closed w then None
+    else
+      Writer.write_direct w ~f:(fun buf ~pos ~len:room ->
+          let willWrite = Int.min room len in
+          Bigstring.blit ~src:iov.buffer ~src_pos ~dst:buf ~dst_pos:pos
+            ~len:willWrite ;
+          (willWrite, willWrite) )
+  in
+  let rec loop len =
+    match write len with
     | None ->
-        assert false
+        return `Closed
+    | Some nbWritten when nbWritten = len ->
+        return (`Ok iov.len)
     | Some nbWritten ->
-        if nbWritten = lenToWrite then Deferred.unit
-        else
-          Writer.flushed_or_failed_unit w
-          >>= fun () ->
-          if Deferred.is_determined stop then Deferred.unit
-          else loop (lenToWrite - nbWritten)
+        Writer.flushed_or_failed_unit w
+        >>= fun () ->
+        if Deferred.is_determined stop then return (`Ok iov.len)
+        else loop (len - nbWritten)
   in
   loop iov.len
 
 let write_iovecs stop w iovecs =
-  let open Faraday in
-  Deferred.List.fold iovecs ~init:0 ~f:(fun a iovec ->
-      if Deferred.is_determined stop then (
-        Log.info (fun m -> m "flush_req: stop requested, stopping") ;
-        return a )
-      else write_iovec stop w iovec >>| fun () -> a + iovec.len )
-  >>| fun nbW -> nbW
+  Deferred.List.fold iovecs ~init:(`Ok 0) ~f:(fun result iovec ->
+      match result with
+      | `Closed ->
+          return `Closed
+      | `Ok _ when Deferred.is_determined stop ->
+          Log.info (fun m -> m "flush_req: stop requested, stopping") ;
+          return result
+      | `Ok written -> (
+          write_iovec stop w iovec
+          >>| function `Closed -> `Closed | `Ok n -> `Ok (written + n) ) )
 
 let flush_req stop conn w =
   let rec loop () =
@@ -53,8 +61,8 @@ let flush_req stop conn w =
           | Error exn ->
               Client_connection.report_exn conn exn ;
               Deferred.unit
-          | Ok nb_written ->
-              Client_connection.report_write_result conn (`Ok nb_written) ;
+          | Ok result ->
+              Client_connection.report_write_result conn result ;
               loop () )
       | `Yield ->
           let iv = Ivar.create () in
