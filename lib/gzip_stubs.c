@@ -46,6 +46,11 @@ static struct custom_operations gz_ops = {
   custom_compare_ext_default, custom_fixed_length_default
 };
 
+/* What zlib allocates, from zconf.h: this is what keeping an unused [gz_t]
+   costs, and the GC is told. */
+#define DEFLATE_MEMORY ((1 << (15 + 2)) + (1 << (8 + 9)))
+#define INFLATE_MEMORY ((1 << 15) + 7 * 1024)
+
 static value gz_alloc(int deflating, int level) {
   gz_t *g = calloc(1, sizeof *g);
   int rc;
@@ -58,7 +63,8 @@ static value gz_alloc(int deflating, int level) {
                  : inflateInit2(&g->zs, 15 + 16);
   if (rc != Z_OK) { free(g); caml_failwith("gzip: zlib init failed"); }
   g->live = 1;
-  v = caml_alloc_custom(&gz_ops, sizeof(gz_t *), 0, 1);
+  v = caml_alloc_custom_mem(&gz_ops, sizeof(gz_t *),
+                            deflating ? DEFLATE_MEMORY : INFLATE_MEMORY);
   Gz_val(v) = g;
   return v;
 }
