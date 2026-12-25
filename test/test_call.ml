@@ -118,9 +118,14 @@ let empty_body () =
     (field received "content-length")
     ~expect:(Some "0")
 
+let not_http () =
+  call [Send "<html>hello</html>"] (Httpcli.simple_call_string ~meth:`GET)
+  >>| fun (result, _) -> assert (Result.is_error result)
+
 let tests =
   [ ("a fixed body is sent whole", fixed_body)
-  ; ("a fixed body can be empty", empty_body) ]
+  ; ("a fixed body can be empty", empty_body)
+  ; ("a reply that is not HTTP is an error", not_http) ]
 
 let run (name, test) =
   Monitor.try_with ~extract_exn:true test
