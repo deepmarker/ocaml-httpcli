@@ -39,6 +39,9 @@ module type COMP = sig
       -> outlen:int
       -> int * int
 
+    val finished : t -> bool
+    (** Whether the input can end here: [false] in the middle of the data. *)
+
     val free : t -> unit
   end
 end

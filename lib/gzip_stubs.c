@@ -21,7 +21,8 @@ typedef struct {
   z_stream zs;
   int deflating;
   int live;  /* zlib state allocated */
-  enum { IN_MEMBER, AFTER_MEMBER, DONE } at;  /* place of inflate in its input */
+  /* place of inflate in its input */
+  enum { EMPTY, IN_MEMBER, AFTER_MEMBER, DONE } at;
 } gz_t;
 
 #define Gz_val(v) (*((gz_t **)Data_custom_val(v)))
@@ -121,6 +122,7 @@ CAMLprim value httpcli_gzip_inflate(value ctx, value inbuf, value inpos,
   gz_t *g = gz_get(ctx);
   uInt avail_in = (uInt)Long_val(inlen), avail_out = (uInt)Long_val(outlen);
   int rc;
+  if (g->at == EMPTY && avail_in > 0) g->at = IN_MEMBER;
   if (g->at == AFTER_MEMBER && avail_in > 0) {
     /* RFC 1952 section 2.2: members follow one another. Anything else after a
        member, typically zero padding, is ignored. */
@@ -142,6 +144,10 @@ CAMLprim value httpcli_gzip_inflate(value ctx, value inbuf, value inpos,
   else if (rc != Z_OK && rc != Z_BUF_ERROR)
     caml_failwith(g->zs.msg ? g->zs.msg : "gzip: corrupt data");
   return pair(avail_in - g->zs.avail_in, avail_out - g->zs.avail_out);
+}
+
+CAMLprim value httpcli_gzip_inflate_finished(value ctx) {
+  return Val_bool(gz_get(ctx)->at != IN_MEMBER);
 }
 
 CAMLprim value httpcli_gzip_inflate_bytecode(value *argv, int argc) {

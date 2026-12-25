@@ -124,7 +124,11 @@ let bbuf_of_body ?(outbuf = Bigstring.create 4096) ?(buf = Bigbuffer.create 512)
   let iv = Ivar.create () in
   let outlen = Bigstring.length outbuf in
   Bigbuffer.clear buf ;
-  let on_eof () = Ivar.fill_exn iv (Ok buf) in
+  let on_eof () =
+    Ivar.fill_exn iv
+      ( if X.finished ctx then Ok buf
+        else Error (Failure "the compressed body ends early") )
+  in
   let rec on_read inbuf ~off ~len =
     let rec loop inpos inlen =
       let nbR, nbW =
