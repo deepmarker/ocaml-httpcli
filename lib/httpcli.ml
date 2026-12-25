@@ -128,17 +128,18 @@ let bbuf_of_body ?(outbuf = Bigstring.create 4096) ?(buf = Bigbuffer.create 512)
   let on_eof () = Ivar.fill_exn iv (Ok buf) in
   let rec on_read inbuf ~off ~len =
     let rec loop inpos inlen =
-      match X.decompress ctx ~inbuf ~inpos ~inlen ~outbuf ~outpos:0 ~outlen with
-      | exception exn ->
-          Body.Reader.close body ;
-          Ivar.fill_exn iv (Error exn)
-      | nbR, nbW ->
-          Bigbuffer.add_bigstring buf
-            (Bigstring.sub_shared outbuf ~pos:0 ~len:nbW) ;
-          if nbR < inlen || nbW > 0 then loop (inpos + nbR) (inlen - nbR)
+      let nbR, nbW =
+        X.decompress ctx ~inbuf ~inpos ~inlen ~outbuf ~outpos:0 ~outlen
+      in
+      Bigbuffer.add_bigstring buf (Bigstring.sub_shared outbuf ~pos:0 ~len:nbW) ;
+      if nbR < inlen || nbW > 0 then loop (inpos + nbR) (inlen - nbR)
     in
-    loop off len ;
-    Body.Reader.schedule_read body ~on_eof ~on_read
+    match loop off len with
+    | () ->
+        Body.Reader.schedule_read body ~on_eof ~on_read
+    | exception exn ->
+        Ivar.fill_exn iv (Error exn) ;
+        Body.Reader.close body
   in
   Body.Reader.schedule_read body ~on_eof ~on_read ;
   Ivar.read iv >>| fun res -> X.free ctx ; Result.ok_exn res
@@ -195,11 +196,13 @@ let simple_call_string ?(stop = Deferred.never ()) ?config
   let iv = Ivar.create () in
   let response_handler response body =
     Log.debug (fun m -> m "%a" Response.pp_hum response) ;
-    bbuf_of_body response.headers body
-    >>> fun bbuf ->
-    Log.debug (fun m -> m ">>> %s" (Bigbuffer.contents bbuf)) ;
+    Monitor.try_with_or_error (fun () ->
+        bbuf_of_body response.headers body
+        >>| fun bbuf ->
+        Log.debug (fun m -> m ">>> %s" (Bigbuffer.contents bbuf)) ;
+        (response, bbuf) )
     (* An error that ends the body has come first. *)
-    Ivar.fill_if_empty iv (Or_error.return (response, bbuf))
+    >>> Ivar.fill_if_empty iv
   in
   let req = Request.create ~headers meth (Uri.path_and_query url) in
   let req = update_headers req (default_headers url) in

@@ -131,11 +131,50 @@ let cut_short () =
     (Httpcli.simple_call_string ~meth:`GET)
   >>| fun (result, _) -> assert (Result.is_error result)
 
+let gzip s =
+  let buf = Bigbuffer.create 64 in
+  Httpcli.Content_encoding.(compress gzip)
+    buf ~inbuf:(Bigstring.create 4096) ~outbuf:(Bigstring.create 4096) s ;
+  Bigbuffer.contents buf
+
+let get_encoded coding body =
+  call
+    [ Send
+        (sprintf
+           "HTTP/1.1 200 OK\r\n\
+            Content-Encoding: %s\r\n\
+            Content-Length: %d\r\n\
+            \r\n\
+            %s"
+           coding (String.length body) body ) ]
+    (Httpcli.simple_call_string ~meth:`GET)
+  >>| fst
+
+let gzip_body () =
+  get_encoded "gzip" (gzip "hello")
+  >>| fun result ->
+  [%test_result: string] (Or_error.ok_exn result) ~expect:"hello"
+
+let expect_error result ~substring =
+  match result with
+  | Ok body ->
+      failwithf "the call returned %S" body ()
+  | Error error ->
+      let error = Error.to_string_hum error in
+      if not (String.is_substring error ~substring) then
+        failwithf "the error is: %s" error ()
+
+let not_gzip () =
+  get_encoded "gzip" "plain text, whatever the header says"
+  >>| expect_error ~substring:"incorrect header check"
+
 let tests =
   [ ("a fixed body is sent whole", fixed_body)
   ; ("a fixed body can be empty", empty_body)
   ; ("a reply that is not HTTP is an error", not_http)
-  ; ("a body cut short is an error", cut_short) ]
+  ; ("a body cut short is an error", cut_short)
+  ; ("a gzip body is decoded", gzip_body)
+  ; ("a body that is not the gzip it says is an error", not_gzip) ]
 
 let run (name, test) =
   Monitor.try_with ~extract_exn:true test
