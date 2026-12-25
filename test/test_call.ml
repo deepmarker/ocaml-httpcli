@@ -168,13 +168,40 @@ let not_gzip () =
   get_encoded "gzip" "plain text, whatever the header says"
   >>| expect_error ~substring:"incorrect header check"
 
+let names_of_gzip () =
+  Deferred.List.iter ["GZIP"; "x-gzip"; "identity, gzip"] ~how:`Sequential
+    ~f:(fun coding ->
+      get_encoded coding (gzip "hello")
+      >>| fun result ->
+      [%test_result: string] (Or_error.ok_exn result) ~expect:"hello" )
+
+let no_coding () =
+  Deferred.List.iter ["identity"; "none"] ~how:`Sequential ~f:(fun coding ->
+      get_encoded coding "hello"
+      >>| fun result ->
+      [%test_result: string] (Or_error.ok_exn result) ~expect:"hello" )
+
+let unsupported_codings () =
+  Deferred.List.iter ["br"; "gzip, br"; "gzip, gzip"] ~how:`Sequential
+    ~f:(fun coding ->
+      get_encoded coding (gzip "hello") >>| expect_error ~substring:coding )
+
+let unsupported_without_a_body () =
+  get_encoded "br" ""
+  >>| fun result -> [%test_result: string] (Or_error.ok_exn result) ~expect:""
+
 let tests =
   [ ("a fixed body is sent whole", fixed_body)
   ; ("a fixed body can be empty", empty_body)
   ; ("a reply that is not HTTP is an error", not_http)
   ; ("a body cut short is an error", cut_short)
   ; ("a gzip body is decoded", gzip_body)
-  ; ("a body that is not the gzip it says is an error", not_gzip) ]
+  ; ("a body that is not the gzip it says is an error", not_gzip)
+  ; ("gzip has several names", names_of_gzip)
+  ; ("a body can say that it has no coding", no_coding)
+  ; ("a coding that is not supported is an error", unsupported_codings)
+  ; ( "a coding that is not supported can have an empty body"
+    , unsupported_without_a_body ) ]
 
 let run (name, test) =
   Monitor.try_with ~extract_exn:true test

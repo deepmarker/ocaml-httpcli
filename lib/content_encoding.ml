@@ -240,6 +240,39 @@ let of_string s = List.Assoc.find ~equal:String.equal all_by_name s
 
 let of_strings s = List.filter_map ~f:of_string s
 
+(* Not before there is data: the reply to a HEAD has none, and others can be
+   empty too. *)
+let fail_on_data message =
+  let module M = struct
+    module Compression = Identity.Compression
+
+    module Decompression = struct
+      include Identity.Decompression
+
+      let decompress _ ~inbuf:_ ~inpos:_ ~inlen:_ ~outbuf:_ ~outpos:_ ~outlen:_
+          =
+        failwith message
+    end
+  end in
+  {identity with m= (module M)}
+
+let of_content_encoding values =
+  let codings =
+    List.concat_map values ~f:(String.split ~on:',')
+    |> List.map ~f:(fun coding -> String.lowercase (String.strip coding))
+    (* "none" is no registered coding, but servers send it. *)
+    |> List.filter ~f:(function "" | "identity" | "none" -> false | _ -> true)
+  in
+  match codings with
+  | [] ->
+      identity
+  | [("gzip" | "x-gzip")] ->
+      gzip
+  | _ ->
+      fail_on_data
+        (sprintf "Content-Encoding %s is not supported"
+           (String.concat ~sep:", " codings) )
+
 let resolve_accept_encoding_header provided header =
   let requested =
     match header with
