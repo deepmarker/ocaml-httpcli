@@ -7,6 +7,7 @@ open Async
 type step =
   | Read_body  (** as many bytes as [Content-Length] says *)
   | Send of string
+  | Close
 
 type received =
   { mutable fields: (string * string) list  (** names in lower case *)
@@ -50,6 +51,8 @@ let serve script =
     | Send reply ->
         Writer.write w reply ;
         Writer.flushed_or_failed_unit w
+    | Close ->
+        Writer.close w
   in
   Tcp.Server.create ~on_handler_error:`Ignore
     Tcp.Where_to_listen.of_port_chosen_by_os (fun _ r w ->
@@ -122,10 +125,17 @@ let not_http () =
   call [Send "<html>hello</html>"] (Httpcli.simple_call_string ~meth:`GET)
   >>| fun (result, _) -> assert (Result.is_error result)
 
+let cut_short () =
+  call
+    [Send "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhal"; Close]
+    (Httpcli.simple_call_string ~meth:`GET)
+  >>| fun (result, _) -> assert (Result.is_error result)
+
 let tests =
   [ ("a fixed body is sent whole", fixed_body)
   ; ("a fixed body can be empty", empty_body)
-  ; ("a reply that is not HTTP is an error", not_http) ]
+  ; ("a reply that is not HTTP is an error", not_http)
+  ; ("a body cut short is an error", cut_short) ]
 
 let run (name, test) =
   Monitor.try_with ~extract_exn:true test

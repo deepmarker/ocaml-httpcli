@@ -168,7 +168,7 @@ let send_on_socket ?config sock request ~error_handler ~response_handler =
   body
 
 let error_handler iv err =
-  Ivar.fill_exn iv (Or_error.error_s (sexp_of_error err))
+  Ivar.fill_if_empty iv (Or_error.error_s (sexp_of_error err))
 
 let default_headers url =
   [ ("Host", Uri.host_with_default ~default:"" url)
@@ -198,7 +198,8 @@ let simple_call_string ?(stop = Deferred.never ()) ?config
     bbuf_of_body response.headers body
     >>> fun bbuf ->
     Log.debug (fun m -> m ">>> %s" (Bigbuffer.contents bbuf)) ;
-    Ivar.fill_exn iv (Or_error.return (response, bbuf))
+    (* An error that ends the body has come first. *)
+    Ivar.fill_if_empty iv (Or_error.return (response, bbuf))
   in
   let req = Request.create ~headers meth (Uri.path_and_query url) in
   let req = update_headers req (default_headers url) in
